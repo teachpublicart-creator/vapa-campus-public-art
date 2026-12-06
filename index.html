@@ -94,6 +94,30 @@ function parseCSV(s){
   if(field.length||row.length){row.push(field.replace(/\r$/,''));rows.push(row)}
   const headers=(rows.shift()||[]).map(h=>h.trim());return rows.filter(r=>r.some(x=>x.trim())).map(r=>Object.fromEntries(headers.map((h,i)=>[h||'Themes',r[i]||''])));
 }
+// Accept public Drive share links, direct image URLs and bundled image paths.
+function campusImageCandidates(raw, fallback){
+ const urls=[];
+ for(const value of [raw,fallback]){
+  const v=String(value||'').trim();if(!v)continue;
+  try{
+   const u=new URL(v,document.baseURI);
+   if(!['https:','http:','file:'].includes(u.protocol))continue;
+   if(u.hostname==='drive.google.com'){
+    const m=u.pathname.match(/\/file\/d\/([A-Za-z0-9_-]+)/);
+    const id=m?m[1]:u.searchParams.get('id');
+    if(id){const key=u.searchParams.get('resourcekey');const extra=key?'&resourcekey='+encodeURIComponent(key):'';
+     urls.push('https://drive.google.com/thumbnail?id='+encodeURIComponent(id)+'&sz=w1600'+extra,'https://drive.google.com/uc?export=view&id='+encodeURIComponent(id)+extra);continue;}
+   }
+   urls.push(v);
+  }catch(e){}
+ }
+ return [...new Set(urls)];
+}
+function loadArtworkImage(img, urls, onMissing){
+ let i=0;img.onerror=null;img.hidden=false;img.style.display='';
+ const next=()=>{if(i<urls.length){img.src=urls[i++];}else{img.onerror=null;img.removeAttribute('src');img.hidden=true;img.style.display='none';if(onMissing)onMissing();}};
+ img.onerror=next;next();
+}
 function normalize(rows){
  const existing=new Map(legacy.artworks.map(a=>[a.artist.toLowerCase(),a]));
  const out=[];const newSchools=new Map(legacy.schools.map(s=>[s.id,s]));
@@ -105,9 +129,9 @@ function normalize(rows){
    const address=(r['Address']||'').replace(/\s+/g,' ').trim();
    if(!newSchools.has(schoolId))newSchools.set(schoolId,{id:schoolId,name:schoolName||'School',address,lat:(r['Latitude']||r['School Latitude']||'').trim(),lon:(r['Longitude']||r['School Longitude']||'').trim()});
    const imageRaw=(r['Image Path / URL']||'').trim();
-   // Drive share-page URLs are not direct image URLs. Prefer existing local mural images.
-   const image=/^https:\/\/drive\.google\.com\/file\//i.test(imageRaw)?(prior?.image||''):(imageRaw||prior?.image||'');
-   out.push({id:r['ID']||prior?.id||name,artist:name,schoolId,title:r['Artwork Title']||prior?.title||'',type:r['Artwork Type']||prior?.type||'Artwork',image,lessonUrl:r['Lesson / Slide Deck URL']||prior?.lessonUrl||'',themes:(r['Themes']||'').split(/[,;]\s*/).map(t=>t.trim()).filter(Boolean),look:r['LOOK · 1 min']||'',think:r['THINK · 2 min']||'',wonder:r['WONDER · 2 min']||'',k5:r['K–5 Artmaking Extension']||'',g612:r['6–12 Artmaking Extension']||''});
+    const imageCandidates=campusImageCandidates(imageRaw,prior?.image);
+    const image=imageCandidates[0]||'';
+   out.push({id:r['ID']||prior?.id||name,artist:name,schoolId,title:r['Artwork Title']||prior?.title||'',type:r['Artwork Type']||prior?.type||'Artwork',image,imageCandidates,lessonUrl:r['Lesson / Slide Deck URL']||prior?.lessonUrl||'',themes:(r['Themes']||'').split(/[,;]\s*/).map(t=>t.trim()).filter(Boolean),look:r['LOOK · 1 min']||'',think:r['THINK · 2 min']||'',wonder:r['WONDER · 2 min']||'',k5:r['K–5 Artmaking Extension']||'',g612:r['6–12 Artmaking Extension']||''});
  }
  return {schools:[...newSchools.values()].filter(s=>out.some(a=>a.schoolId===s.id)),arts:out};
 }
@@ -121,7 +145,11 @@ function render(){
  const displayed = list.length ? list : suggestions;
  $('#results').textContent=list.length+' matching artwork'+(list.length===1?'':'s');
  const suggestionNote = !list.length ? `<div class="featured-fallback"><strong>${arts.length ? 'No campus artworks match this selection yet.' : 'Campus artwork collection is being prepared.'}</strong><p>Explore these featured campus public art lessons from other SDUSD schools while the collection grows.</p></div>` : '';
- $('#artGrid').innerHTML=suggestionNote+(displayed.length?displayed.map(a=>`<article class="art"><div class="artvisual">${a.image?`<img src="${esc(a.image)}" alt="${esc(a.artist)} artwork">`:'✳'}</div><div class="artbody"><span class="tag">${esc(a.type)}</span><h4>${esc(a.artist)}</h4><p>${esc(schools.find(s=>s.id===a.schoolId)?.name||'')}</p>${(a.themes||[]).length?`<div class="theme-line">${esc(a.themes.join(' · '))}</div>`:''}<div class="action-row">${a.lessonUrl?`<a class="link" target="_blank" rel="noopener noreferrer" href="${esc(a.lessonUrl)}">Open Slide Deck ↗</a>`:'<span class="muted">Lesson link not yet available</span>'}<button class="warm-btn" data-warm="${esc(a.id)}">5-Minute Art Warm-Up</button></div>${a.k5||a.g612?`<details class="extension"><summary>Suggested Artmaking</summary>${a.k5?`<p><strong>K–5:</strong> ${esc(a.k5)}</p>`:''}${a.g612?`<p><strong>6–12:</strong> ${esc(a.g612)}</p>`:''}<p>Open the full inquiry lesson for activity instructions.</p></details>`:''}</div></article>`).join(''):'<div class="empty">Featured campus art lessons will appear here when available.</div>');
+ $('#artGrid').innerHTML=suggestionNote+(displayed.length?displayed.map(a=>`<article class="art"><div class="artvisual">${a.image?`<img data-campus-image="${esc(a.id)}" alt="${esc(a.artist)} artwork">`:'✳'}</div><div class="artbody"><span class="tag">${esc(a.type)}</span><h4>${esc(a.artist)}</h4><p>${esc(schools.find(s=>s.id===a.schoolId)?.name||'')}</p>${(a.themes||[]).length?`<div class="theme-line">${esc(a.themes.join(' · '))}</div>`:''}<div class="action-row">${a.lessonUrl?`<a class="link" target="_blank" rel="noopener noreferrer" href="${esc(a.lessonUrl)}">Open Slide Deck ↗</a>`:'<span class="muted">Lesson link not yet available</span>'}<button class="warm-btn" data-warm="${esc(a.id)}">5-Minute Art Warm-Up</button></div>${a.k5||a.g612?`<details class="extension"><summary>Suggested Artmaking</summary>${a.k5?`<p><strong>K–5:</strong> ${esc(a.k5)}</p>`:''}${a.g612?`<p><strong>6–12:</strong> ${esc(a.g612)}</p>`:''}<p>Open the full inquiry lesson for activity instructions.</p></details>`:''}</div></article>`).join(''):'<div class="empty">Featured campus art lessons will appear here when available.</div>');
+ for(const img of $('#artGrid').querySelectorAll('[data-campus-image]')){
+  const a=displayed.find(a=>String(a.id)===img.dataset.campusImage);
+  if(a)loadArtworkImage(img,a.imageCandidates||campusImageCandidates(a.image),()=>{img.parentElement.textContent='Image unavailable';img.parentElement.style.fontSize='14px';});
+ }
  const selected=sid==='all'?[]:schools.filter(s=>s.id===sid);
  $('#schoolList').innerHTML=selected.length?selected.map(s=>`<div class="school"><div class="pin">📍</div><div><strong>${esc(s.name)}</strong><p>${esc(s.address)}</p><a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s.address)}" target="_blank" rel="noopener noreferrer">View school location ↗</a><div class="school-actions"><a class="tpa" href="https://teachpublicart-creator.github.io/teach-public-art-app/" target="_blank" rel="noopener noreferrer">🎨 Explore TPA Lessons ↗</a><button class="nearby" type="button" data-tpa-school="${esc(s.id)}">📍 Find Public Art Within 5 Miles ↓</button></div></div></div>`).join(''):'<div class="empty">Select a school above to see its location and nearby public art.</div>';
  if(selected.length){$('#map').src='https://www.google.com/maps?q='+encodeURIComponent(selected[0].address)+'&output=embed'}else{$('#map').removeAttribute('src')}
@@ -178,7 +206,7 @@ function showStage(){
  $('#obsBack').disabled=stage===0;$('#obsNext').textContent=stage===3?'Finish ✓':'Next →';
 }
 function openWarm(id){const record=arts.find(a=>String(a.id)===id);if(record)openWarmRecord(record,record.title)}
-function openWarmRecord(record,title){current=record;stage=0;$('#obsArtist').textContent=(title?title+' · ':'')+record.artist;$('#obsImage').src=record.image||'';$('#obsImage').hidden=!record.image;$('#obsOverlay').classList.add('open');document.body.style.overflow='hidden';showStage()}
+function openWarmRecord(record,title){current=record;stage=0;$('#obsArtist').textContent=(title?title+' · ':'')+record.artist;loadArtworkImage($('#obsImage'),record.imageCandidates||campusImageCandidates(record.image));$('#obsOverlay').classList.add('open');document.body.style.overflow='hidden';showStage()}
 function closeWarm(){$('#obsOverlay').classList.remove('open');document.body.style.overflow='';if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
 $('#artGrid').addEventListener('click',e=>{const b=e.target.closest('[data-warm]');if(b)openWarm(b.dataset.warm)});
 $('#obsClose').addEventListener('click',closeWarm);$('#obsOverlay').addEventListener('click',e=>{if(e.target.id==='obsOverlay')closeWarm()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeWarm()});
